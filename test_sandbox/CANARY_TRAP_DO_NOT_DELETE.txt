@@ -1,0 +1,2 @@
+CANARY_TRAP_FILE: System security token. Any alteration flags ransomware.
+TAMPERED_BY_MALWARE

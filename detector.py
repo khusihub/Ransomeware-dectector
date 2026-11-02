@@ -3,10 +3,18 @@ import sys
 import math
 import time
 import subprocess
+import threading
 from collections import deque
 import psutil
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
+
+# সাইরেন সাউন্ড সাপোর্ট (উইন্ডোজের নিজস্ব বিল্ট-ইন লাইব্রেরি)
+try:
+    import winsound
+    HAS_SOUND = True
+except ImportError:
+    HAS_SOUND = False
 
 # টার্মিনালে কালার সাপোর্ট
 try:
@@ -36,14 +44,30 @@ BURST_THRESHOLD = 5
 BURST_WINDOW_SECONDS = 5.0
 CANARY_TOKEN = "CANARY_SECURITY_SIGNATURE: CRITICAL HONEYPOT FILE. DO NOT MODIFY."
 
-# উইন্ডোজের প্রয়োজনীয় সিস্টেম প্রসেস (হোয়াইটলিস্ট - এগুলো কখনো বন্ধ হবে না)
+# উইন্ডোজের প্রয়োজনীয় সিস্টেম প্রসেস (হোয়াইটলিস্ট)
 WHITELISTED_PROCESSES = {
     "explorer.exe", "svchost.exe", "system", "csrss.exe", 
     "services.exe", "smss.exe", "taskmgr.exe", "python.exe"
 }
 
+def play_emergency_siren():
+    """উইন্ডোজের সিস্টেম অডিও দিয়ে অ্যালার্ম সাউন্ড বাজানো"""
+    if not HAS_SOUND:
+        return
+    try:
+        alarm_path = r"C:\Windows\Media\Alarm01.wav"
+        if os.path.exists(alarm_path):
+            winsound.PlaySound(alarm_path, winsound.SND_FILENAME)
+        else:
+            winsound.MessageBeep(winsound.MB_ICONHAND)
+    except Exception:
+        pass
+
 def send_desktop_alert(title, msg):
-    """স্ক্রিনের ডানদিকের কোণে ব্যানার নোটিফিকেশন পাঠানো"""
+    """স্ক্রিনের কোণে নোটিফিকেশন পাঠানো এবং সাথে সাথে সাইরেন বাজানো"""
+    # সাইরেন যেন পেছনের কাজ আটকে না দেয়, তাই ব্যাকগ্রাউন্ড থ্রেডে চালানো হচ্ছে
+    threading.Thread(target=play_emergency_siren, daemon=True).start()
+
     if HAS_NOTIFIER:
         try:
             toast = Notification(
@@ -248,7 +272,7 @@ if __name__ == "__main__":
     print(" ADVANCED 24/7 DUAL-MODE DETECTION & ANTI-RANSOMWARE AGENT")
     print(f" Target Directory : {MONITOR_DIR}")
     print(f" Canary Trap      : {canary}")
-    print(" Features         : Process Kill | Network Isolation | Auto-Recovery")
+    print(" Features         : Process Kill | Network Isolation | Sound Siren | Auto-Recovery")
     print(" Status           : 24/7 Shield Active. Press Ctrl+C to terminate.")
     print(f"-" * 68 + f"{RESET}")
 

@@ -37,7 +37,7 @@ try:
 except ImportError:
     HAS_NOTIFIER = False
 
-# ক্লায়েন্ট সুরক্ষার জন্য রিসোর্স পাথ ফাংশন (.exe-র ভেতর থেকে অডিও লোড করা)
+# রিসোর্স পাথ হ্যান্ডলার (.exe এবং সাধারণ ডিরেক্টরি উভয় থেকেই অডিও খোঁজা)
 def get_resource_path(relative_path):
     try:
         base_path = sys._MEIPASS
@@ -54,7 +54,7 @@ BURST_THRESHOLD = 5
 BURST_WINDOW_SECONDS = 5.0
 CANARY_TOKEN = "CANARY_SECURITY_SIGNATURE: CRITICAL HONEYPOT FILE. DO NOT MODIFY."
 
-# সুরক্ষিত সিস্টেম প্রসেস
+# কার্নেল হোয়াইটলিস্ট
 WHITELISTED_PROCESSES = {
     "system", "csrss.exe", "services.exe", "smss.exe", "python.exe"
 }
@@ -64,19 +64,30 @@ def play_emergency_danger_siren():
     if not HAS_SOUND:
         return
     try:
+        # ১. .exe-র ভেতর খোঁজা
         siren_file = get_resource_path("siren.wav")
+        # ২. কারেন্ট ফোল্ডারে খোঁজা
+        if not os.path.exists(siren_file):
+            siren_file = os.path.join(os.getcwd(), "siren.wav")
+
         for _ in range(3):
             if os.path.exists(siren_file):
                 winsound.PlaySound(siren_file, winsound.SND_FILENAME)
             else:
+                # উইন্ডোজ ডিফল্ট অ্যালার্ম সাউন্ড
                 winsound.PlaySound(r"C:\Windows\Media\Alarm01.wav", winsound.SND_FILENAME)
-            time.sleep(0.2)
+            time.sleep(0.15)
     except Exception:
-        pass
+        # সাউন্ড ড্রাইভার ব্যস্ত থাকলে মাদারবোর্ড বিপ টোন দিয়ে সাইরেন বাজানো
+        try:
+            for _ in range(3):
+                winsound.Beep(1200, 300)
+                winsound.Beep(800, 300)
+        except Exception:
+            pass
 
 def send_desktop_alert(title, msg):
-    """স্ক্রিনের কোণে ব্যানার নোটিফিকেশন ও সাইরেন ট্রিগার"""
-    threading.Thread(target=play_emergency_danger_siren, daemon=True).start()
+    """স্ক্রিনের কোণে ব্যানার নোটিফিকেশন পপ-আপ প্রদর্শন"""
     if HAS_NOTIFIER:
         try:
             toast = Notification(
@@ -100,47 +111,43 @@ def write_security_log(event_type, details):
         pass
 
 def isolate_all_networks():
-    """লাইভ টার্মিনাল আউটপুট সহ সম্পূর্ণ নেটওয়ার্ক আইসোলেশন"""
+    """লাইভ টার্মিনাল ফিড সহ সম্পূর্ণ নেটওয়ার্ক আইসোলেশন"""
     print(f"\n{RED}[!] INITIATING EMERGENCY HOST NETWORK ISOLATION (DEFENSE LOCKDOWN)...{RESET}")
     print(f"{MAGENTA}[EDR-NET] Querying Network Adapter Table via netsh...{RESET}")
     try:
         interfaces = psutil.net_if_addrs()
         for iface_name in interfaces.keys():
             if "loopback" in iface_name.lower():
-                print(f"{WHITE}[EDR-NET] Bypassing internal loopback adapter: {iface_name}{RESET}")
                 continue
 
             print(f"{YELLOW}[NET-KILL] Cutting connection: {iface_name} (LAN/Wi-Fi/VMware/Virtual Network){RESET}")
             cmd = f'netsh interface set interface name="{iface_name}" admin=DISABLED'
             
-            # উইন্ডোজের লাইভ ফিড সরাসরি টার্মিনালে দেখানো
             subprocess.run(cmd, shell=True, capture_output=False)
             print(f"{RED}[✓] DISABLED: {iface_name} -> Detached from network!{RESET}")
             
         print(f"{GREEN}[✓✓] ALL NETWORK INTERFACES (WI-FI, LAN, VMWARE) COMPLETELY DISCONNECTED.{RESET}")
-        write_security_log("NETWORK_LOCKDOWN", "Disabled all active host and virtual network adapters.")
-        send_desktop_alert("Network Isolated", "All adapters disabled to block ransomware spread.")
+        write_security_log("NETWORK_LOCKDOWN", "Disabled all active network adapters.")
     except Exception as e:
         print(f"{RED}[-] Network isolation failure encountered: {e}{RESET}")
 
 def restore_all_networks():
-    """নেটওয়ার্ক ইন্টারফেস পুনরায় চালু করার লাইভ স্ট্যাটাস"""
+    """নেটওয়ার্ক ইন্টারফেস পুনরায় চালু করা"""
     print(f"\n{CYAN}[*] RESTORING NETWORK INTERFACES...{RESET}")
     try:
         interfaces = psutil.net_if_addrs()
         for iface_name in interfaces.keys():
             if "loopback" in iface_name.lower():
                 continue
-            print(f"{CYAN}[NET-RESTORE] Executing: netsh interface set interface \"{iface_name}\" admin=ENABLED{RESET}")
             cmd = f'netsh interface set interface name="{iface_name}" admin=ENABLED'
             subprocess.run(cmd, shell=True, capture_output=True, text=True)
             print(f"{GREEN}[✓] Brought back online: {iface_name}{RESET}")
         print(f"{GREEN}[✓✓] All network adapters restored to normal operational state.{RESET}")
     except Exception as e:
-        print(f"{RED}[-] Network restoration encountered error: {e}{RESET}")
+        print(f"{RED}[-] Network restoration error: {e}{RESET}")
 
 def kill_process_touching_file(filepath):
-    """মেমরিতে চলমান প্রতিটি প্রসেস ট্র্যাক এবং কিল করার লাইভ ফিড"""
+    """মেমরিতে চলমান প্রসেস ট্র্যাক এবং কিল করার লাইভ ফিড"""
     target_abs = os.path.abspath(filepath).lower()
     terminated = False
     print(f"\n{MAGENTA}[EDR-CORE] Real-time scanning active processes and memory handles for: {os.path.basename(filepath)}...{RESET}")
@@ -166,7 +173,6 @@ def kill_process_touching_file(filepath):
                     print(f"{RED}" + "="*72)
 
                     print(f"{YELLOW}[ACTION] Dispatching SIGKILL to Process: {proc_name} (PID: {pid})...{RESET}")
-                    
                     p = psutil.Process(pid)
                     p.terminate()
                     time.sleep(0.1)
@@ -175,7 +181,6 @@ def kill_process_touching_file(filepath):
 
                     print(f"{GREEN}[✓] PROCESS TERMINATED: Malicious process '{proc_name}' (PID: {pid}) has been forcefully KILLED!{RESET}")
                     write_security_log("PROCESS_TERMINATED", f"Killed {proc_name} (PID: {pid}) locking {filepath}")
-                    send_desktop_alert("Threat Neutralized", f"Force-killed malicious process: {proc_name}")
                     terminated = True
                     break
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
@@ -210,7 +215,6 @@ class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
                 entropy -= p * math.log2(p)
             return entropy
         except Exception as e:
-            print(f"{YELLOW}[IO-WARN] Unable to read byte buffer ({e}). Skipping entropy check.{RESET}")
             return 0.0
 
     def restore_canary(self):
@@ -224,6 +228,14 @@ class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
 
     def trigger_defense(self, alert_type, details, target_file):
         timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        
+        # ১. সবার আগে আলাদা থ্রেডে সাইরেন চালু করা
+        threading.Thread(target=play_emergency_danger_siren, daemon=True).start()
+        
+        # ২. সবার আগে উইন্ডোজ ব্যানার নোটিফিকেশন স্ক্রিনে পপ-আপ করানো
+        threading.Thread(target=send_desktop_alert, args=("Ransomware Intercepted!", f"{alert_type} on {os.path.basename(target_file)}"), daemon=True).start()
+
+        # ৩. টার্মিনালে বড় লাল ব্যানার ডিসপ্লে
         print("\n" + f"{RED}=" * 74)
         print(f"{RED} [!!!] CRITICAL SECURITY ALERT: RANSOMWARE ACTIVITY INTERCEPTED [!!!]{RESET}")
         print(f"{RED} Timestamp      : {timestamp}{RESET}")
@@ -234,9 +246,11 @@ class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
         print(f"{RED}=" * 74 + f"{RESET}")
 
         write_security_log(alert_type, details)
-        send_desktop_alert("Ransomware Blocked", f"Trigger: {alert_type}")
 
+        # ৪. লাইভ প্রসেস স্ক্যান এবং টার্মিনেট
         kill_process_touching_file(target_file)
+        
+        # ৫. লাইভ সমস্ত নেটওয়ার্ক অ্যাডাপ্টার ডিসকানেক্ট
         isolate_all_networks()
 
     def on_modified(self, event):
@@ -248,7 +262,6 @@ class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
         current_time = time.time()
 
         print(f"\n{CYAN}[WATCHDOG-HOOK]{RESET} {WHITE}File modification event triggered: {filename}{RESET}")
-        print(f"{MAGENTA}[HEURISTIC-SCAN]{RESET} Inspecting file target: {file_path}")
 
         # ১. ক্যানারি ট্র্যাপ
         if file_path == self.canary_path:
@@ -261,7 +274,7 @@ class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
             self.restore_canary()
             return
 
-        # ২. শ্যানন এন্ট্রপি
+        # ২. এন্ট্রপি
         entropy = self.calculate_shannon_entropy(file_path)
         print(f"{CYAN}[ENTROPY-METRIC]{RESET} File '{filename}' Entropy: {YELLOW}{entropy:.4f}{RESET} / 8.0000 (Threshold: {ENTROPY_THRESHOLD})")
         
@@ -279,8 +292,6 @@ class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
             self.modification_timestamps.popleft()
 
         burst_count = len(self.modification_timestamps)
-        print(f"{WHITE}[BURST-VELOCITY]{RESET} Modifications in last {BURST_WINDOW_SECONDS}s: {YELLOW}{burst_count}/{BURST_THRESHOLD}{RESET}")
-
         if burst_count >= BURST_THRESHOLD:
             print(f"{RED}[BURST-LIMIT-EXCEEDED]{RESET} Mass file encryption velocity threshold broken!")
             self.trigger_defense(
@@ -320,7 +331,6 @@ if __name__ == "__main__":
     print(f"{CYAN}#  Sandboxed Target   : {WHITE}{MONITOR_DIR:<47}{CYAN}#")
     print(f"{CYAN}#  Canary Trap File   : {WHITE}{CANARY_FILENAME:<47}{CYAN}#")
     print(f"{CYAN}#  Entropy Threshold  : {YELLOW}{ENTROPY_THRESHOLD} / 8.0000{' ' * 36}{CYAN}#")
-    print(f"{CYAN}#  Burst Write Limit  : {YELLOW}>= {BURST_THRESHOLD} files / {BURST_WINDOW_SECONDS}s{' ' * 31}{CYAN}#")
     print(f"{CYAN}#  Telemetry Feed     : {GREEN}Realtime Process Kill & Live Network Isolation Logs   {CYAN}#")
     print(f"{CYAN}#  Audio Siren Alert  : {GREEN}3x Repeating Police Siren Wave (Embedded){' ' * 13}{CYAN}#")
     print(f"{CYAN}#" * 74 + f"{RESET}\n")

@@ -2,8 +2,6 @@ import os
 import sys
 import math
 import time
-import struct
-import wave
 import subprocess
 import threading
 from collections import deque
@@ -11,7 +9,7 @@ import psutil
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
 
-# উইন্ডোজ অডিও সাপোর্ট
+# অডিও সাপোর্ট
 try:
     import winsound
     HAS_SOUND = True
@@ -32,12 +30,20 @@ try:
 except ImportError:
     RED = GREEN = YELLOW = CYAN = MAGENTA = WHITE = RESET = ""
 
-# উইন্ডোজ ডেস্কটপ টোস্ট নোটিফিকেশন সাপোর্ট
+# উইন্ডোজ টোস্ট নোটিফিকেশন সাপোর্ট
 try:
     from winotify import Notification
     HAS_NOTIFIER = True
 except ImportError:
     HAS_NOTIFIER = False
+
+# ক্লায়েন্ট সুরক্ষার জন্য রিসোর্স পাথ ফাংশন (.exe-র ভেতর থেকে অডিও লোড করা)
+def get_resource_path(relative_path):
+    try:
+        base_path = sys._MEIPASS
+    except Exception:
+        base_path = os.path.abspath(".")
+    return os.path.join(base_path, relative_path)
 
 # কনফিগারেশন পাথ এবং থ্রেশহোল্ড
 MONITOR_DIR = os.path.join(os.getcwd(), "test_sandbox")
@@ -50,62 +56,26 @@ CANARY_TOKEN = "CANARY_SECURITY_SIGNATURE: CRITICAL HONEYPOT FILE. DO NOT MODIFY
 
 # সুরক্ষিত সিস্টেম প্রসেস
 WHITELISTED_PROCESSES = {
-    "explorer.exe", "svchost.exe", "system", "csrss.exe", 
-    "services.exe", "smss.exe", "taskmgr.exe", "python.exe"
+    "system", "csrss.exe", "services.exe", "smss.exe", "python.exe"
 }
 
-def generate_police_siren_wav(filename="police_siren.wav", duration_sec=4.0):
-    """আসল পুলিশ / অ্যাম্বুলেন্সের মতো হাই-পিচ ইমার্জেন্সি সাইরেন অডিও জেনারেট করা"""
-    sample_rate = 22050
-    num_samples = int(sample_rate * duration_sec)
-    
-    # 650 Hz (লো পিচ) থেকে 1400 Hz (হাই পিচ) এর মধ্যে সাইরেন ওঠানামা করবে
-    low_freq = 650.0
-    high_freq = 1400.0
-    modulation_speed = 2.0  # প্রতি সেকেন্ডে ২ বার সাইরেনের ওঠানামা
-    
-    with wave.open(filename, "w") as wav_file:
-        wav_file.setnchannels(1)        # মোনো অডিও
-        wav_file.setsampwidth(2)        # ১৬-বিট অডিও
-        wav_file.setframerate(sample_rate)
-        
-        phase = 0.0
-        frames = bytearray()
-        for i in range(num_samples):
-            t = i / sample_rate
-            # সাইরেনের ফ্রিকোয়েন্সি ওঠানামা করানো (Sine wave LFO)
-            inst_freq = low_freq + (high_freq - low_freq) * 0.5 * (1.0 + math.sin(2.0 * math.pi * modulation_speed * t))
-            phase += 2.0 * math.pi * inst_freq / sample_rate
-            
-            # অডিও ওয়েভ তৈরি এবং ভলিউম সেট করা
-            sample_val = int(30000.0 * math.sin(phase))
-            frames.extend(struct.pack("<h", sample_val))
-            
-        wav_file.writeframes(frames)
-
 def play_emergency_danger_siren():
-    """পুলিশ / অ্যাম্বুলেন্সের মতো আসল সাইরেন সাউন্ড বাজানো"""
+    """পুলিশের সাইরেন টানা ৩ বার ফুল ভলিউমে বাজানো"""
     if not HAS_SOUND:
         return
     try:
-        siren_file = os.path.join(os.getcwd(), "police_siren.wav")
-        # ফাইলটি না থাকলে নিজে থেকেই তৈরি করে নেবে
-        if not os.path.exists(siren_file):
-            generate_police_siren_wav(siren_file, duration_sec=3.5)
-        
-        # স্পিকার দিয়ে সরাসরি অডিও বাজানো
-        winsound.PlaySound(siren_file, winsound.SND_FILENAME)
+        siren_file = get_resource_path("siren.wav")
+        for _ in range(3):
+            if os.path.exists(siren_file):
+                winsound.PlaySound(siren_file, winsound.SND_FILENAME)
+            else:
+                winsound.PlaySound(r"C:\Windows\Media\Alarm01.wav", winsound.SND_FILENAME)
+            time.sleep(0.2)
     except Exception:
-        try:
-            # ফলব্যাক সাউন্ড
-            for _ in range(4):
-                winsound.MessageBeep(winsound.MB_ICONHAND)
-                time.sleep(0.15)
-        except Exception:
-            pass
+        pass
 
 def send_desktop_alert(title, msg):
-    """স্ক্রিনের ডানদিকের কোণে ব্যানার নোটিফিকেশন ও সাইরেন চালু করা"""
+    """স্ক্রিনের কোণে ব্যানার নোটিফিকেশন ও সাইরেন ট্রিগার"""
     threading.Thread(target=play_emergency_danger_siren, daemon=True).start()
     if HAS_NOTIFIER:
         try:
@@ -130,68 +100,80 @@ def write_security_log(event_type, details):
         pass
 
 def isolate_all_networks():
-    """ইমার্জেন্সি নেটওয়ার্ক লকডাউন"""
-    print(f"{RED}[!] INITIATING EMERGENCY NETWORK ISOLATION PROTOCOL...{RESET}")
-    print(f"{MAGENTA}[EDR-NET] Querying system network interface adapter table...{RESET}")
+    """লাইভ টার্মিনাল আউটপুট সহ সম্পূর্ণ নেটওয়ার্ক আইসোলেশন"""
+    print(f"\n{RED}[!] INITIATING EMERGENCY HOST NETWORK ISOLATION (DEFENSE LOCKDOWN)...{RESET}")
+    print(f"{MAGENTA}[EDR-NET] Querying Network Adapter Table via netsh...{RESET}")
     try:
         interfaces = psutil.net_if_addrs()
         for iface_name in interfaces.keys():
             if "loopback" in iface_name.lower():
-                print(f"{WHITE}[EDR-NET] Skipping local loopback interface: {iface_name}{RESET}")
+                print(f"{WHITE}[EDR-NET] Bypassing internal loopback adapter: {iface_name}{RESET}")
                 continue
-            print(f"{YELLOW}[*] Disconnecting Network Adapter: {iface_name} via netsh...{RESET}")
+
+            print(f"{YELLOW}[NET-KILL] Cutting connection: {iface_name} (LAN/Wi-Fi/VMware/Virtual Network){RESET}")
             cmd = f'netsh interface set interface name="{iface_name}" admin=DISABLED'
-            subprocess.run(cmd, shell=True, capture_output=True, text=True)
-            print(f"{RED}[+] DISABLED INTERFACE: {iface_name} (Physical layer detached){RESET}")
             
-        print(f"{GREEN}[✓] SUCCESS: Host Network Completely Isolated From Threat Vector.{RESET}")
-        write_security_log("NETWORK_LOCKDOWN", "Disabled all active LAN and Wi-Fi adapters.")
-        send_desktop_alert("Network Isolated", "All adapters disabled to prevent ransomware spread.")
+            # উইন্ডোজের লাইভ ফিড সরাসরি টার্মিনালে দেখানো
+            subprocess.run(cmd, shell=True, capture_output=False)
+            print(f"{RED}[✓] DISABLED: {iface_name} -> Detached from network!{RESET}")
+            
+        print(f"{GREEN}[✓✓] ALL NETWORK INTERFACES (WI-FI, LAN, VMWARE) COMPLETELY DISCONNECTED.{RESET}")
+        write_security_log("NETWORK_LOCKDOWN", "Disabled all active host and virtual network adapters.")
+        send_desktop_alert("Network Isolated", "All adapters disabled to block ransomware spread.")
     except Exception as e:
-        print(f"{RED}[-] Network isolation execution failure: {e}{RESET}")
+        print(f"{RED}[-] Network isolation failure encountered: {e}{RESET}")
 
 def restore_all_networks():
-    """নেটওয়ার্ক ইন্টারফেস পুনরায় চালু করা"""
+    """নেটওয়ার্ক ইন্টারফেস পুনরায় চালু করার লাইভ স্ট্যাটাস"""
     print(f"\n{CYAN}[*] RESTORING NETWORK INTERFACES...{RESET}")
     try:
         interfaces = psutil.net_if_addrs()
         for iface_name in interfaces.keys():
             if "loopback" in iface_name.lower():
                 continue
+            print(f"{CYAN}[NET-RESTORE] Executing: netsh interface set interface \"{iface_name}\" admin=ENABLED{RESET}")
             cmd = f'netsh interface set interface name="{iface_name}" admin=ENABLED'
             subprocess.run(cmd, shell=True, capture_output=True, text=True)
-            print(f"{GREEN}[✓] Re-enabled: {iface_name}{RESET}")
-        print(f"{GREEN}[✓] Network adapters successfully brought back online.{RESET}")
+            print(f"{GREEN}[✓] Brought back online: {iface_name}{RESET}")
+        print(f"{GREEN}[✓✓] All network adapters restored to normal operational state.{RESET}")
     except Exception as e:
         print(f"{RED}[-] Network restoration encountered error: {e}{RESET}")
 
 def kill_process_touching_file(filepath):
-    """আক্রমণকারী ক্ষতিকর সফটওয়্যার শনাক্ত করে টার্মিনেট করা"""
+    """মেমরিতে চলমান প্রতিটি প্রসেস ট্র্যাক এবং কিল করার লাইভ ফিড"""
     target_abs = os.path.abspath(filepath).lower()
     terminated = False
-    print(f"{MAGENTA}[EDR-CORE] Performing process handle mapping on target file: {filepath}...{RESET}")
+    print(f"\n{MAGENTA}[EDR-CORE] Real-time scanning active processes and memory handles for: {os.path.basename(filepath)}...{RESET}")
 
-    for proc in psutil.process_iter(['pid', 'name', 'open_files']):
+    for proc in psutil.process_iter(['pid', 'name', 'open_files', 'status']):
         try:
             proc_name = proc.info['name']
             pid = proc.pid
+            status = proc.info.get('status', 'running')
 
-            if pid == os.getpid():
-                continue
-
-            if proc_name.lower() in WHITELISTED_PROCESSES:
+            if pid == os.getpid() or proc_name.lower() in WHITELISTED_PROCESSES:
                 continue
 
             open_files = proc.info.get('open_files') or []
             for file_info in open_files:
                 if file_info.path.lower() == target_abs:
-                    print(f"\n{RED}[!!!] HIGH-CONFIDENCE MALICIOUS PROCESS IDENTIFIED: {proc_name} (PID: {pid}){RESET}")
-                    print(f"{YELLOW}[*] Sending SIGKILL / Terminate signal to PID {pid}...{RESET}")
+                    print(f"{RED}" + "="*72)
+                    print(f"[MALICIOUS PROCESS LOCATED IN MEMORY]{RESET}")
+                    print(f"{RED} Process Name : {proc_name}{RESET}")
+                    print(f"{RED} Process ID   : {pid}{RESET}")
+                    print(f"{RED} Memory State : {status}{RESET}")
+                    print(f"{RED} Locking Target: {file_info.path}{RESET}")
+                    print(f"{RED}" + "="*72)
+
+                    print(f"{YELLOW}[ACTION] Dispatching SIGKILL to Process: {proc_name} (PID: {pid})...{RESET}")
                     
                     p = psutil.Process(pid)
-                    p.kill()
-                    
-                    print(f"{GREEN}[✓] TERMINATION SUCCESS: Process '{proc_name}' (PID: {pid}) terminated.{RESET}")
+                    p.terminate()
+                    time.sleep(0.1)
+                    if p.is_running():
+                        p.kill()
+
+                    print(f"{GREEN}[✓] PROCESS TERMINATED: Malicious process '{proc_name}' (PID: {pid}) has been forcefully KILLED!{RESET}")
                     write_security_log("PROCESS_TERMINATED", f"Killed {proc_name} (PID: {pid}) locking {filepath}")
                     send_desktop_alert("Threat Neutralized", f"Force-killed malicious process: {proc_name}")
                     terminated = True
@@ -200,7 +182,7 @@ def kill_process_touching_file(filepath):
             continue
 
     if not terminated:
-        print(f"{YELLOW}[*] File handle closed by caller; memory guard & lockdown applied.{RESET}")
+        print(f"{YELLOW}[PROCESS-INSPECT] Active caller released file handle. Enforcing lockdown defenses.{RESET}")
 
 class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
     def __init__(self, canary_path):
@@ -211,7 +193,7 @@ class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
     @staticmethod
     def calculate_shannon_entropy(filepath):
         try:
-            print(f"{WHITE}[KERNEL-IO] Reading byte buffers from: {os.path.basename(filepath)}...{RESET}")
+            print(f"{WHITE}[KERNEL-IO] Reading byte streams from: {os.path.basename(filepath)}...{RESET}")
             with open(filepath, "rb") as f:
                 data = f.read(65536)
             if not data:
@@ -236,20 +218,20 @@ class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
             print(f"{MAGENTA}[EDR-RECOVERY] Re-generating honeypot trap with cryptographic signature...{RESET}")
             with open(self.canary_path, "w", encoding="utf-8") as f:
                 f.write(CANARY_TOKEN)
-            print(f"{GREEN}[✓] Canary Honeypot Trap successfully regenerated and armed.{RESET}")
+            print(f"{GREEN}[✓] Canary Honeypot Trap successfully regenerated and re-armed.{RESET}")
         except Exception as e:
             print(f"{RED}[-] Failed to auto-recover canary trap: {e}{RESET}")
 
     def trigger_defense(self, alert_type, details, target_file):
         timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
-        print("\n" + f"{RED}=" * 72)
+        print("\n" + f"{RED}=" * 74)
         print(f"{RED} [!!!] CRITICAL SECURITY ALERT: RANSOMWARE ACTIVITY INTERCEPTED [!!!]{RESET}")
         print(f"{RED} Timestamp      : {timestamp}{RESET}")
         print(f"{RED} Threat Vector  : {alert_type}{RESET}")
         print(f"{RED} Targeted File  : {target_file}{RESET}")
         print(f"{RED} Heuristic Data : {details}{RESET}")
-        print(f"{RED} Action Taken   : PROCESS KILL | ADAPTER ISOLATION | CANARY RECOVERY{RESET}")
-        print(f"{RED}=" * 72 + f"{RESET}")
+        print(f"{RED} Countermeasures: PROCESS KILL | FULL NETWORK ISOLATION | CANARY RECOVERY{RESET}")
+        print(f"{RED}=" * 74 + f"{RESET}")
 
         write_security_log(alert_type, details)
         send_desktop_alert("Ransomware Blocked", f"Trigger: {alert_type}")
@@ -265,12 +247,12 @@ class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
         filename = os.path.basename(file_path)
         current_time = time.time()
 
-        print(f"\n{CYAN}[WATCHDOG-HOOK]{RESET} {WHITE}File modification event detected: {filename}{RESET}")
-        print(f"{MAGENTA}[HEURISTIC-SCAN]{RESET} Inspecting: {file_path}")
+        print(f"\n{CYAN}[WATCHDOG-HOOK]{RESET} {WHITE}File modification event triggered: {filename}{RESET}")
+        print(f"{MAGENTA}[HEURISTIC-SCAN]{RESET} Inspecting file target: {file_path}")
 
         # ১. ক্যানারি ট্র্যাপ
         if file_path == self.canary_path:
-            print(f"{RED}[CANARY-INTEGRITY-FAILED]{RESET} Honeypot canary file touched!")
+            print(f"{RED}[CANARY-INTEGRITY-FAILED]{RESET} Honeypot canary file touched/modified!")
             self.trigger_defense(
                 "CANARY INTEGRITY VIOLATION",
                 "Honeypot canary modified by unauthorized process.",
@@ -279,7 +261,7 @@ class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
             self.restore_canary()
             return
 
-        # ২. এন্ট্রপি
+        # ২. শ্যানন এন্ট্রপি
         entropy = self.calculate_shannon_entropy(file_path)
         print(f"{CYAN}[ENTROPY-METRIC]{RESET} File '{filename}' Entropy: {YELLOW}{entropy:.4f}{RESET} / 8.0000 (Threshold: {ENTROPY_THRESHOLD})")
         
@@ -339,8 +321,8 @@ if __name__ == "__main__":
     print(f"{CYAN}#  Canary Trap File   : {WHITE}{CANARY_FILENAME:<47}{CYAN}#")
     print(f"{CYAN}#  Entropy Threshold  : {YELLOW}{ENTROPY_THRESHOLD} / 8.0000{' ' * 36}{CYAN}#")
     print(f"{CYAN}#  Burst Write Limit  : {YELLOW}>= {BURST_THRESHOLD} files / {BURST_WINDOW_SECONDS}s{' ' * 31}{CYAN}#")
-    print(f"{CYAN}#  Defenses Integrated: {GREEN}Realtime I/O | Entropy | Process Kill | Network Iso  {CYAN}#")
-    print(f"{CYAN}#  Audio Siren Alert  : {GREEN}Police / Ambulance High-Low Siren Wave Enabled{' ' * 11}{CYAN}#")
+    print(f"{CYAN}#  Telemetry Feed     : {GREEN}Realtime Process Kill & Live Network Isolation Logs   {CYAN}#")
+    print(f"{CYAN}#  Audio Siren Alert  : {GREEN}3x Repeating Police Siren Wave (Embedded){' ' * 13}{CYAN}#")
     print(f"{CYAN}#" * 74 + f"{RESET}\n")
     print(f"{GREEN}[✓] EDR Shield Engine initialized successfully. Listening for I/O events...{RESET}\n")
 

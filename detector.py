@@ -9,7 +9,7 @@ import psutil
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
 
-# সাইরেন সাউন্ড সাপোর্ট (উইন্ডোজের নিজস্ব বিল্ট-ইন লাইব্রেরি)
+# অডিও সাপোর্ট
 try:
     import winsound
     HAS_SOUND = True
@@ -28,7 +28,7 @@ try:
 except ImportError:
     RED = GREEN = YELLOW = CYAN = RESET = ""
 
-# উইন্ডোজ ডেস্কটপ টোস্ট নোটিফিকেশন সাপোর্ট
+# উইন্ডোজ টোস্ট নোটিফিকেশন সাপোর্ট
 try:
     from winotify import Notification
     HAS_NOTIFIER = True
@@ -44,30 +44,33 @@ BURST_THRESHOLD = 5
 BURST_WINDOW_SECONDS = 5.0
 CANARY_TOKEN = "CANARY_SECURITY_SIGNATURE: CRITICAL HONEYPOT FILE. DO NOT MODIFY."
 
-# উইন্ডোজের প্রয়োজনীয় সিস্টেম প্রসেস (হোয়াইটলিস্ট)
+# সুরক্ষিত সিস্টেম প্রসেস
 WHITELISTED_PROCESSES = {
     "explorer.exe", "svchost.exe", "system", "csrss.exe", 
     "services.exe", "smss.exe", "taskmgr.exe", "python.exe"
 }
 
 def play_emergency_siren():
-    """উইন্ডোজের সিস্টেম অডিও দিয়ে অ্যালার্ম সাউন্ড বাজানো"""
+    """সব ধরণের VM এবং উইন্ডোজে শব্দ নিশ্চিত করার মেকানিজম"""
     if not HAS_SOUND:
         return
     try:
-        alarm_path = r"C:\Windows\Media\Alarm01.wav"
-        if os.path.exists(alarm_path):
-            winsound.PlaySound(alarm_path, winsound.SND_FILENAME)
-        else:
+        # পদ্ধতি ১: উইন্ডোজের ডিফল্ট অ্যালার্ম ফাইল
+        for sound_file in [r"C:\Windows\Media\Alarm01.wav", r"C:\Windows\Media\Windows Foreground.wav", r"C:\Windows\Media\chord.wav"]:
+            if os.path.exists(sound_file):
+                winsound.PlaySound(sound_file, winsound.SND_FILENAME)
+                return
+
+        # পদ্ধতি ২: ফাইল না থাকলে উইন্ডোজের ইন্টারনাল সিস্টেম হ্যান্ড সাউন্ড
+        for _ in range(3):
             winsound.MessageBeep(winsound.MB_ICONHAND)
+            time.sleep(0.2)
     except Exception:
         pass
 
 def send_desktop_alert(title, msg):
-    """স্ক্রিনের কোণে নোটিফিকেশন পাঠানো এবং সাথে সাথে সাইরেন বাজানো"""
-    # সাইরেন যেন পেছনের কাজ আটকে না দেয়, তাই ব্যাকগ্রাউন্ড থ্রেডে চালানো হচ্ছে
+    """স্ক্রিনের ডানদিকের কোণে ব্যানার নোটিফিকেশন ও সাউন্ড পাঠানো"""
     threading.Thread(target=play_emergency_siren, daemon=True).start()
-
     if HAS_NOTIFIER:
         try:
             toast = Notification(
@@ -81,7 +84,7 @@ def send_desktop_alert(title, msg):
             pass
 
 def write_security_log(event_type, details):
-    """ফরেনসিক লগ ফাইলে প্রতিটি ঘটনার রেকর্ড সংরক্ষণ"""
+    """লগ ফাইলে তথ্য সংরক্ষণ"""
     timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
     log_entry = f"[{timestamp}] [{event_type}] {details}\n"
     try:
@@ -91,7 +94,7 @@ def write_security_log(event_type, details):
         pass
 
 def isolate_all_networks():
-    """জরুরি অবস্থায় সম্পূর্ণ নেটওয়ার্ক (LAN ও Wi-Fi) বিচ্ছিন্ন করা"""
+    """নেটওয়ার্ক ডিসকানেক্ট করা"""
     print(f"{RED}[!] INITIATING EMERGENCY NETWORK ISOLATION (LAN + WI-FI)...{RESET}")
     try:
         interfaces = psutil.net_if_addrs()
@@ -104,12 +107,12 @@ def isolate_all_networks():
             
         print(f"{GREEN}[+] SUCCESS: Host Network Completely Isolated.{RESET}")
         write_security_log("NETWORK_LOCKDOWN", "Disabled all active LAN and Wi-Fi adapters.")
-        send_desktop_alert("Network Isolated", "All network adapters have been disabled to stop ransomware spread.")
+        send_desktop_alert("Network Isolated", "All network adapters disabled.")
     except Exception as e:
         print(f"{RED}[-] Network isolation failed: {e}{RESET}")
 
 def restore_all_networks():
-    """নেটওয়ার্ক ইন্টারফেস পুনরায় চালু করা"""
+    """নেটওয়ার্ক পুনরায় চালু করা"""
     print(f"\n{CYAN}[*] RESTORING NETWORK INTERFACES...{RESET}")
     try:
         interfaces = psutil.net_if_addrs()
@@ -124,7 +127,7 @@ def restore_all_networks():
         print(f"{RED}[-] Failed to restore network: {e}{RESET}")
 
 def kill_process_touching_file(filepath):
-    """আক্রমণকারী ক্ষতিকর সফটওয়্যার শনাক্ত করে বন্ধ (Kill) করা"""
+    """আক্রমণকারী ক্ষতিকর সফটওয়্যার বন্ধ করা"""
     target_abs = os.path.abspath(filepath).lower()
     terminated = False
 
@@ -140,21 +143,18 @@ def kill_process_touching_file(filepath):
             for file_info in open_files:
                 if file_info.path.lower() == target_abs:
                     print(f"\n{RED}[!!!] MALICIOUS PROCESS IDENTIFIED: {proc_name} (PID: {pid}){RESET}")
-                    print(f"{YELLOW}[*] Terminating malicious process...{RESET}")
-                    
                     p = psutil.Process(pid)
                     p.kill()
-                    
                     print(f"{GREEN}[+] SUCCESS: Process {proc_name} (PID: {pid}) KILLED!{RESET}")
-                    write_security_log("PROCESS_TERMINATED", f"Killed {proc_name} (PID: {pid}) accessing {filepath}")
-                    send_desktop_alert("Threat Terminated", f"Force-killed malicious process: {proc_name}")
+                    write_security_log("PROCESS_TERMINATED", f"Killed {proc_name} (PID: {pid})")
+                    send_desktop_alert("Threat Terminated", f"Killed: {proc_name}")
                     terminated = True
                     break
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             continue
 
     if not terminated:
-        print(f"{YELLOW}[*] Process handle released; automated defenses applied.{RESET}")
+        print(f"{YELLOW}[*] Process handle closed; defenses enforced.{RESET}")
 
 class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
     def __init__(self, canary_path):
@@ -184,7 +184,6 @@ class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
             return 0.0
 
     def restore_canary(self):
-        """ক্যানারি ফাইল নষ্ট হলে স্বয়ংক্রিয়ভাবে পুনরায় তৈরি করা"""
         try:
             with open(self.canary_path, "w", encoding="utf-8") as f:
                 f.write(CANARY_TOKEN)
@@ -203,7 +202,7 @@ class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
         print(f"{RED}=" * 68 + f"{RESET}")
 
         write_security_log(alert_type, details)
-        send_desktop_alert("Ransomware Attack Blocked", f"Trigger: {alert_type}")
+        send_desktop_alert("Ransomware Blocked", f"{alert_type}")
 
         kill_process_touching_file(target_file)
         isolate_all_networks()
@@ -213,7 +212,11 @@ class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
             return
 
         file_path = os.path.abspath(event.src_path)
+        filename = os.path.basename(file_path)
         current_time = time.time()
+
+        # স্ক্রিনে লাইভ কার্যকলাপ দেখানোর মেসেজ
+        print(f"{CYAN}[ACTIVITY]{RESET} Inspecting modified file: {filename}")
 
         if file_path == self.canary_path:
             self.trigger_defense(
@@ -228,7 +231,7 @@ class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
         if entropy >= ENTROPY_THRESHOLD:
             self.trigger_defense(
                 "HIGH SHANNON ENTROPY DETECTED",
-                f"File '{os.path.basename(file_path)}' entropy spiked to {entropy:.2f}/8.00",
+                f"File '{filename}' entropy spiked to {entropy:.2f}/8.00",
                 file_path
             )
 
@@ -272,7 +275,7 @@ if __name__ == "__main__":
     print(" ADVANCED 24/7 DUAL-MODE DETECTION & ANTI-RANSOMWARE AGENT")
     print(f" Target Directory : {MONITOR_DIR}")
     print(f" Canary Trap      : {canary}")
-    print(" Features         : Process Kill | Network Isolation | Sound Siren | Auto-Recovery")
+    print(" Features         : Process Kill | Network Isolation | Audio Siren | Live Log")
     print(" Status           : 24/7 Shield Active. Press Ctrl+C to terminate.")
     print(f"-" * 68 + f"{RESET}")
 
@@ -282,14 +285,12 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         print(f"\n{YELLOW}[*] Stopping defense shield safely...{RESET}")
         observer.stop()
-        
         try:
             choice = input(f"{CYAN}Do you want to re-enable/restore network adapters? (y/n): {RESET}").strip().lower()
             if choice == 'y':
                 restore_all_networks()
         except Exception:
             pass
-            
     except Exception as e:
-        print(f"\n{RED}[!] Engine error intercepted: {e}. Keeping shield online...{RESET}")
+        print(f"\n{RED}[!] Intercepted error: {e}. Keeping shield online...{RESET}")
     observer.join()

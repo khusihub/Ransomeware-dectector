@@ -2,6 +2,8 @@ import os
 import sys
 import math
 import time
+import struct
+import wave
 import subprocess
 import threading
 from collections import deque
@@ -9,7 +11,7 @@ import psutil
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
 
-# অডিও সাপোর্ট - ইমার্জেন্সি ডেঞ্জার সাইরেনের জন্য
+# উইন্ডোজ অডিও সাপোর্ট
 try:
     import winsound
     HAS_SOUND = True
@@ -30,7 +32,7 @@ try:
 except ImportError:
     RED = GREEN = YELLOW = CYAN = MAGENTA = WHITE = RESET = ""
 
-# উইন্ডোজ টোস্ট নোটিফিকেশন সাপোর্ট
+# উইন্ডোজ ডেস্কটপ টোস্ট নোটিফিকেশন সাপোর্ট
 try:
     from winotify import Notification
     HAS_NOTIFIER = True
@@ -46,36 +48,64 @@ BURST_THRESHOLD = 5
 BURST_WINDOW_SECONDS = 5.0
 CANARY_TOKEN = "CANARY_SECURITY_SIGNATURE: CRITICAL HONEYPOT FILE. DO NOT MODIFY."
 
-# সুরক্ষার জন্য উইন্ডোজ সিস্টেম হোয়াইটলিস্ট
+# সুরক্ষিত সিস্টেম প্রসেস
 WHITELISTED_PROCESSES = {
     "explorer.exe", "svchost.exe", "system", "csrss.exe", 
     "services.exe", "smss.exe", "taskmgr.exe", "python.exe"
 }
 
+def generate_police_siren_wav(filename="police_siren.wav", duration_sec=4.0):
+    """আসল পুলিশ / অ্যাম্বুলেন্সের মতো হাই-পিচ ইমার্জেন্সি সাইরেন অডিও জেনারেট করা"""
+    sample_rate = 22050
+    num_samples = int(sample_rate * duration_sec)
+    
+    # 650 Hz (লো পিচ) থেকে 1400 Hz (হাই পিচ) এর মধ্যে সাইরেন ওঠানামা করবে
+    low_freq = 650.0
+    high_freq = 1400.0
+    modulation_speed = 2.0  # প্রতি সেকেন্ডে ২ বার সাইরেনের ওঠানামা
+    
+    with wave.open(filename, "w") as wav_file:
+        wav_file.setnchannels(1)        # মোনো অডিও
+        wav_file.setsampwidth(2)        # ১৬-বিট অডিও
+        wav_file.setframerate(sample_rate)
+        
+        phase = 0.0
+        frames = bytearray()
+        for i in range(num_samples):
+            t = i / sample_rate
+            # সাইরেনের ফ্রিকোয়েন্সি ওঠানামা করানো (Sine wave LFO)
+            inst_freq = low_freq + (high_freq - low_freq) * 0.5 * (1.0 + math.sin(2.0 * math.pi * modulation_speed * t))
+            phase += 2.0 * math.pi * inst_freq / sample_rate
+            
+            # অডিও ওয়েভ তৈরি এবং ভলিউম সেট করা
+            sample_val = int(30000.0 * math.sin(phase))
+            frames.extend(struct.pack("<h", sample_val))
+            
+        wav_file.writeframes(frames)
+
 def play_emergency_danger_siren():
-    """পুলিশ ও ইমার্জেন্সি ফায়ার ব্রিগেডের মতো তীক্ষ্ণ ডুয়াল-টোন সাইরেন"""
+    """পুলিশ / অ্যাম্বুলেন্সের মতো আসল সাইরেন সাউন্ড বাজানো"""
     if not HAS_SOUND:
         return
     try:
-        # উচ্চ ফ্রিকোয়েন্সির আপ-ডাউন সাইরেন সাউন্ড সাইকেল
-        for _ in range(3):
-            # পিচ দ্রুত উপরে উঠবে (Warble Up)
-            for freq in range(900, 2400, 150):
-                winsound.Beep(freq, 20)
-            # পিচ দ্রুত নিচে নামবে (Warble Down)
-            for freq in range(2400, 900, -150):
-                winsound.Beep(freq, 20)
+        siren_file = os.path.join(os.getcwd(), "police_siren.wav")
+        # ফাইলটি না থাকলে নিজে থেকেই তৈরি করে নেবে
+        if not os.path.exists(siren_file):
+            generate_police_siren_wav(siren_file, duration_sec=3.5)
+        
+        # স্পিকার দিয়ে সরাসরি অডিও বাজানো
+        winsound.PlaySound(siren_file, winsound.SND_FILENAME)
     except Exception:
-        # ভার্চুয়াল মেশিনে ডিরেক্ট স্পিকার না পেলে অল্টারনেট সিস্টেম ওয়ার্নিং বিপ
         try:
-            for _ in range(5):
+            # ফলব্যাক সাউন্ড
+            for _ in range(4):
                 winsound.MessageBeep(winsound.MB_ICONHAND)
-                time.sleep(0.1)
+                time.sleep(0.15)
         except Exception:
             pass
 
 def send_desktop_alert(title, msg):
-    """স্ক্রিনের ডানদিকের কোণে ব্যানার নোটিফিকেশন এবং সাইরেন ট্রিগার"""
+    """স্ক্রিনের ডানদিকের কোণে ব্যানার নোটিফিকেশন ও সাইরেন চালু করা"""
     threading.Thread(target=play_emergency_danger_siren, daemon=True).start()
     if HAS_NOTIFIER:
         try:
@@ -90,7 +120,7 @@ def send_desktop_alert(title, msg):
             pass
 
 def write_security_log(event_type, details):
-    """ফরেনসিক ইভেন্ট লগিং"""
+    """লগ ফাইলে তথ্য সংরক্ষণ"""
     timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
     log_entry = f"[{timestamp}] [{event_type}] {details}\n"
     try:
@@ -100,7 +130,7 @@ def write_security_log(event_type, details):
         pass
 
 def isolate_all_networks():
-    """ইমার্জেন্সি নেটওয়ার্ক লকডাউন প্রক্রিয়া"""
+    """ইমার্জেন্সি নেটওয়ার্ক লকডাউন"""
     print(f"{RED}[!] INITIATING EMERGENCY NETWORK ISOLATION PROTOCOL...{RESET}")
     print(f"{MAGENTA}[EDR-NET] Querying system network interface adapter table...{RESET}")
     try:
@@ -136,7 +166,7 @@ def restore_all_networks():
         print(f"{RED}[-] Network restoration encountered error: {e}{RESET}")
 
 def kill_process_touching_file(filepath):
-    """আক্রমণকারী ক্ষতিকর সফটওয়্যার প্রসেস টেবিল স্ক্যান করে টার্মিনেট করা"""
+    """আক্রমণকারী ক্ষতিকর সফটওয়্যার শনাক্ত করে টার্মিনেট করা"""
     target_abs = os.path.abspath(filepath).lower()
     terminated = False
     print(f"{MAGENTA}[EDR-CORE] Performing process handle mapping on target file: {filepath}...{RESET}")
@@ -180,7 +210,6 @@ class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
 
     @staticmethod
     def calculate_shannon_entropy(filepath):
-        """ফাইলের ডেটা বাফার পড়ে শ্যানন এন্ট্রপি নিখুঁতভাবে পরিমাপ করা"""
         try:
             print(f"{WHITE}[KERNEL-IO] Reading byte buffers from: {os.path.basename(filepath)}...{RESET}")
             with open(filepath, "rb") as f:
@@ -203,7 +232,6 @@ class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
             return 0.0
 
     def restore_canary(self):
-        """নষ্ট হয়ে যাওয়া ফাঁদ ফাইলটিকে পুনরায় তৈরি করা"""
         try:
             print(f"{MAGENTA}[EDR-RECOVERY] Re-generating honeypot trap with cryptographic signature...{RESET}")
             with open(self.canary_path, "w", encoding="utf-8") as f:
@@ -213,7 +241,6 @@ class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
             print(f"{RED}[-] Failed to auto-recover canary trap: {e}{RESET}")
 
     def trigger_defense(self, alert_type, details, target_file):
-        """বিপদ শনাক্ত হলে সম্পূর্ণ অ্যালার্ট ব্যানার এবং অ্যাকশন শুরু করা"""
         timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
         print("\n" + f"{RED}=" * 72)
         print(f"{RED} [!!!] CRITICAL SECURITY ALERT: RANSOMWARE ACTIVITY INTERCEPTED [!!!]{RESET}")
@@ -241,7 +268,7 @@ class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
         print(f"\n{CYAN}[WATCHDOG-HOOK]{RESET} {WHITE}File modification event detected: {filename}{RESET}")
         print(f"{MAGENTA}[HEURISTIC-SCAN]{RESET} Inspecting: {file_path}")
 
-        # ১. ক্যানারি ট্র্যাপ ট্যাম্পারিং ডিটেকশন
+        # ১. ক্যানারি ট্র্যাপ
         if file_path == self.canary_path:
             print(f"{RED}[CANARY-INTEGRITY-FAILED]{RESET} Honeypot canary file touched!")
             self.trigger_defense(
@@ -252,7 +279,7 @@ class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
             self.restore_canary()
             return
 
-        # ২. শ্যানন এন্ট্রপি গণনা ও প্রদর্শন
+        # ২. এন্ট্রপি
         entropy = self.calculate_shannon_entropy(file_path)
         print(f"{CYAN}[ENTROPY-METRIC]{RESET} File '{filename}' Entropy: {YELLOW}{entropy:.4f}{RESET} / 8.0000 (Threshold: {ENTROPY_THRESHOLD})")
         
@@ -264,7 +291,7 @@ class AdvancedAntiRansomwareHandler(FileSystemEventHandler):
                 file_path
             )
 
-        # ৩. বার্স্ট ভেলোসিটি কাউন্টার
+        # ৩. বার্স্ট ভেলোসিটি
         self.modification_timestamps.append(current_time)
         while self.modification_timestamps and (current_time - self.modification_timestamps[0] > BURST_WINDOW_SECONDS):
             self.modification_timestamps.popleft()
@@ -313,7 +340,7 @@ if __name__ == "__main__":
     print(f"{CYAN}#  Entropy Threshold  : {YELLOW}{ENTROPY_THRESHOLD} / 8.0000{' ' * 36}{CYAN}#")
     print(f"{CYAN}#  Burst Write Limit  : {YELLOW}>= {BURST_THRESHOLD} files / {BURST_WINDOW_SECONDS}s{' ' * 31}{CYAN}#")
     print(f"{CYAN}#  Defenses Integrated: {GREEN}Realtime I/O | Entropy | Process Kill | Network Iso  {CYAN}#")
-    print(f"{CYAN}#  System Audio Alert : {GREEN}Emergency Dual-Tone Siren Enabled{' ' * 24}{CYAN}#")
+    print(f"{CYAN}#  Audio Siren Alert  : {GREEN}Police / Ambulance High-Low Siren Wave Enabled{' ' * 11}{CYAN}#")
     print(f"{CYAN}#" * 74 + f"{RESET}\n")
     print(f"{GREEN}[✓] EDR Shield Engine initialized successfully. Listening for I/O events...{RESET}\n")
 
